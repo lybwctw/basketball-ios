@@ -1,8 +1,7 @@
-node_modules/
-.expo/
-dist/
-/yolov8n_coreml.zip
-/yolov8n_coreai.zip
+.DS_Store
+*.xcodeproj/
+DerivedData/
+build/
 *.ipa
 *.p12
 *.mobileprovision

@@ -1,0 +1,68 @@
+name: Build iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: "1"
+      COCOAPODS_DISABLE_STATS: "true"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate iOS project and install pods
+        run: |
+          xcodebuild -version
+          pnpm exec expo prebuild --platform ios --no-install
+          cd ios
+          pod install
+          grep -F 'YoloCamera' Podfile.lock
+
+      - name: Build unsigned Release for iPhone
+        run: |
+          workspaces=(ios/*.xcworkspace)
+          test "${#workspaces[@]}" -eq 1
+          scheme=$(basename "${workspaces[0]}" .xcworkspace)
+          xcodebuild -workspace "${workspaces[0]}" -scheme "$scheme" \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Verify app and package IPA
+        run: |
+          apps=("$RUNNER_TEMP"/DerivedData/Build/Products/Release-iphoneos/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          test -s "$app/main.jsbundle"
+          /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist"
+          model=YoloModels.bundle/yolov8n.mlpackage
+          for file in Manifest.json Data/com.apple.CoreML/model.mlmodel Data/com.apple.CoreML/weights/weight.bin
+          do
+            cmp "modules/yolo/ios/$model/$file" "$app/$model/$file"
+          done
+          mkdir Payload
+          ditto "$app" "Payload/$(basename "$app")"
+          ditto -c -k --keepParent --norsrc Payload BasketballCamera-unsigned.ipa
+          unzip -tq BasketballCamera-unsigned.ipa
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BasketballCamera-unsigned
+          path: BasketballCamera-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7

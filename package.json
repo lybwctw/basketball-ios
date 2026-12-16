@@ -1,0 +1,13 @@
+{
+  "name": "basketball-camera",
+  "private": true,
+  "version": "1.0.0",
+  "main": "expo/AppEntry",
+  "scripts": { "start": "expo start --go" },
+  "dependencies": {
+    "expo": "~58.1.3",
+    "expo-camera": "~58.0.15",
+    "react": "19.3.0",
+    "react-native": "0.88.2"
+  }
+}

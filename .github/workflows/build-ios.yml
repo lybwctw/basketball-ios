@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'Camera/**'
+      - 'Models/**'
       - 'project.yml'
       - '.github/workflows/build-ios.yml'
 
@@ -13,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -34,6 +35,7 @@ jobs:
         run: |
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/BasketballCamera.app"
           test -x "$app/BasketballCamera"
+          diff -qr Models "$app/Models"
           /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist"
           mkdir Payload
           ditto "$app" Payload/BasketballCamera.app

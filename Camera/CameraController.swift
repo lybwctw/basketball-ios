@@ -13,9 +13,68 @@ final class CameraController: ObservableObject {
     private let frames = FrameRenderer()
     var grayscaleLayer: CALayer { frames.layer }
     private let output = AVCaptureVideoDataOutput()
+    @Published private(set) var engine = Engine.ml
+    @Published private(set) var detecting = true
+    @Published private(set) var result: Detection?
+    @Published private(set) var inferenceError: String?
+    @Published private(set) var grayscale = false
+    private var generation = 0
+    private var lastSample = 0.0
+    private var count = 0
+    private var fps = 0.0
+
+    func detect(using choice: Engine, enabled: Bool) {
+        guard choice.supported else { return }
+        engine = choice
+        detecting = enabled
+        restartDetection()
+    }
+
+    private func restartDetection() {
+        generation += 1
+        result = nil
+        inferenceError = nil
+        count = 0
+        fps = 0
+        lastSample = 0
+        let token = generation
+        let selected = active && detecting ? engine : nil
+        queue.async { [self] in
+            frames.queue.async { [weak self] in
+                self?.frames.engine = selected
+                self?.frames.generation = token
+                self?.frames.report = { [weak self] response in
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == token else { return }
+                        switch response {
+                        case .success(var frame):
+                            self.updateRate(&frame)
+                            self.result = frame
+                        case .failure(let error):
+                            self.result = nil
+                            self.inferenceError = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func updateRate(_ frame: inout Detection) {
+        let now = CACurrentMediaTime()
+        if lastSample == 0 { lastSample = now }
+        else { count += 1 }
+        if now - lastSample >= 1 {
+            fps = Double(count) / (now - lastSample)
+            lastSample = now
+            count = 0
+        }
+        frame.fps = fps
+    }
 
     func setActive(_ value: Bool) {
         active = value
+        restartDetection()
         guard active else {
             queue.async { [session] in session.stopRunning() }
             return
@@ -53,12 +112,11 @@ final class CameraController: ObservableObject {
         }
     }
 
-    private var grayscale = false
-
     func toggleGrayscale() {
-        queue.async { [self] in
-            grayscale.toggle()
-            configureOutput()
+        grayscale.toggle()
+        frames.queue.async { [frames, grayscale] in
+            frames.grayscale = grayscale
+            if !grayscale { frames.display(nil) }
         }
     }
 
@@ -67,8 +125,6 @@ final class CameraController: ObservableObject {
         connection.videoOrientation = .portrait
         connection.automaticallyAdjustsVideoMirroring = false
         connection.isVideoMirrored = (session.inputs.first as? AVCaptureDeviceInput)?.device.position == .front
-        connection.isEnabled = grayscale
-        if !grayscale { frames.clear() }
     }
 
     func flip() {
@@ -77,6 +133,7 @@ final class CameraController: ObservableObject {
             _ = select(input.device.position == .back ? .front : .back)
             configureOutput()
         }
+        restartDetection()
     }
 
     // All session changes run on the same queue, including rapid taps.
@@ -97,24 +154,42 @@ final class CameraController: ObservableObject {
 }
 
 private final class FrameRenderer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    let queue = DispatchQueue(label: "camera.grayscale")
+    let queue = DispatchQueue(label: "camera.frames")
+    let detector = Detector()
+    var engine: Engine?
+    var generation = 0
+    var grayscale = false
+    var report: ((Result<Detection, Error>) -> Void)?
+    private var busy = false
     let layer = CALayer()
     private let context = CIContext()
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard connection.isEnabled, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // Drop inference frames while busy, keeping the preview responsive during model loading.
+        if let engine, let report, !busy {
+            busy = true
+            let token = generation
+            Task.detached(priority: .userInitiated) { [self] in
+                let response: Result<Detection, Error>
+                do { response = .success(try await detector.detect(buffer, engine: engine)) }
+                catch { response = .failure(error) }
+                queue.async { [self] in
+                    busy = false
+                    guard generation == token else { return }
+                    if case .failure = response { self.engine = nil }
+                    report(response)
+                }
+            }
+        }
+        guard grayscale else { return }
         let image = CIImage(cvPixelBuffer: buffer)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
         display(context.createCGImage(image, from: image.extent))
     }
 
-    func clear() {
-        // Clear after any frame that was already rendering when the user tapped.
-        queue.async { self.display(nil) }
-    }
-
-    private func display(_ image: CGImage?) {
+    func display(_ image: CGImage?) {
         DispatchQueue.main.async { [layer] in
             CATransaction.begin()
             CATransaction.setDisableActions(true)

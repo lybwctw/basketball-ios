@@ -9,8 +9,10 @@ struct CameraApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack(alignment: .bottomTrailing) {
-                CameraPreview(session: camera.session)
+                CameraPreview(session: camera.session, grayscaleLayer: camera.grayscaleLayer)
                     .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { camera.toggleGrayscale() }
                 if let message = camera.error {
                     Text(message)
                         .multilineTextAlignment(.center)
@@ -37,16 +39,27 @@ struct CameraApp: App {
 
 final class PreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+    var grayscaleLayer: CALayer?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        grayscaleLayer?.frame = bounds
+    }
 }
 
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
+    let grayscaleLayer: CALayer
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         let preview = view.layer as! AVCaptureVideoPreviewLayer
         preview.videoGravity = .resizeAspectFill
         preview.session = session
+        grayscaleLayer.contentsGravity = .resizeAspectFill
+        view.clipsToBounds = true
+        view.grayscaleLayer = grayscaleLayer
+        view.layer.addSublayer(grayscaleLayer)
         return view
     }
 

@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -36,6 +36,10 @@ jobs:
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/BasketballCamera.app"
           test -x "$app/BasketballCamera"
           diff -qr Models "$app/Models"
+          orientations=$(plutil -extract UISupportedInterfaceOrientations json -o - "$app/Info.plist")
+          for direction in Portrait LandscapeLeft LandscapeRight; do
+            grep -q "UIInterfaceOrientation$direction" <<< "$orientations"
+          done
           /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$app/Info.plist"
           mkdir Payload
           ditto "$app" Payload/BasketballCamera.app

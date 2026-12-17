@@ -1,24 +1,17 @@
 import CoreImage
 import CoreML
 import Foundation
+import ImageIO
 import QuartzCore
 
-enum Engine: String, CaseIterable {
-    case ml = "Core ML"
-    case ai = "Core AI"
-
-    var supported: Bool {
-        if self == .ml { return true }
-        if #available(iOS 27, *) { return true }
-        return false
-    }
+struct Thresholds {
+    var conf: Float = 0.30
+    var iou: Float = 0.45
 }
 
 enum DetectionError: String, LocalizedError {
     case input = "无法创建 640×640 输入"
-    case model = "无法载入 YOLOv8n 模型"
     case output = "模型输出格式不匹配"
-    case system = "Core AI 需要 iOS 27"
     var errorDescription: String? { rawValue }
 }
 
@@ -27,70 +20,43 @@ struct Box {
     let category: Int
     let score: Float
 
-    func suppresses(_ other: Box) -> Bool {
+    func suppresses(_ other: Box, iou: Float) -> Bool {
         guard category == other.category else { return false }
         let overlap = rect.intersection(other.rect)
         guard !overlap.isEmpty else { return false }
         let area = overlap.width * overlap.height
-        return area > 0.45 * (rect.width * rect.height + other.rect.width * other.rect.height - area)
+        return area > CGFloat(iou) * (rect.width * rect.height + other.rect.width * other.rect.height - area)
     }
 }
 
 struct Detection {
     var boxes: [Box]
     var size: CGSize
-    var milliseconds: Double
-    var fps: Double = 0
+    let preprocess: Double
+    let inference: Double
+    let postprocess: Double
 }
-
-typealias Prediction = (CVPixelBuffer) async throws -> [Float]
 
 final class Detector {
     private let context = CIContext()
     private var input: CVPixelBuffer?
-    private var cached: [Engine: Prediction] = [:]
-    private let models = Bundle.main.bundleURL.appendingPathComponent("Models")
+    private var model: MLModel?
 
-    private func load(_ engine: Engine) async throws -> Prediction {
-        if let predict = cached[engine] { return predict }
-        let predict: Prediction
-        switch engine {
-        case .ml:
-            let package = models.appendingPathComponent("yolov8n.mlpackage")
-            let compiled = try await MLModel.compileModel(at: package)
+    func detect(_ frame: CVPixelBuffer, orientation: CGImagePropertyOrientation,
+                thresholds: Thresholds) throws -> Detection {
+        if model == nil {
+            let package = Bundle.main.bundleURL.appendingPathComponent("Models/yolov8n.mlpackage")
+            let compiled = try MLModel.compileModel(at: package)
             defer { try? FileManager.default.removeItem(at: compiled) }
-            let model = try MLModel(contentsOf: compiled)
-            predict = { image in
-                let features = try MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: image)])
-                let result = try model.prediction(from: features)
-                guard let array = result.featureValue(for: "var_911")?.multiArrayValue,
-                      array.shape.map({ $0.intValue }) == [1, 84, 8400],
-                      array.dataType == .float32 else { throw DetectionError.output }
-                let row = array.strides[1].intValue
-                let col = array.strides[2].intValue
-                return array.withUnsafeBytes { bytes in
-                    let values = bytes.bindMemory(to: Float.self)
-                    if row == 8400 && col == 1 { return Array(values.prefix(84 * 8400)) }
-                    return (0..<(84 * 8400)).map { values[($0 / 8400) * row + ($0 % 8400) * col] }
-                }
-            }
-        case .ai:
-            guard #available(iOS 27, *) else { throw DetectionError.system }
-            predict = try await coreAIPredictor(url: models.appendingPathComponent("yolov8n.aimodel"))
+            model = try MLModel(contentsOf: compiled)
         }
-        cached[engine] = predict
-        return predict
-    }
-
-    func detect(_ frame: CVPixelBuffer, engine: Engine) async throws -> Detection {
-        let predict = try await load(engine)
         if input == nil {
             let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]]
             CVPixelBufferCreate(nil, 640, 640, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &input)
         }
-        guard let input else { throw DetectionError.input }
+        guard let input, let model else { throw DetectionError.input }
         let start = CACurrentMediaTime()
-        let image = CIImage(cvPixelBuffer: frame)
+        let image = CIImage(cvPixelBuffer: frame).oriented(orientation)
         let size = image.extent.size
         let scale = 640 / max(size.width, size.height)
         let dx = (640 - size.width * scale) / 2
@@ -100,36 +66,47 @@ final class Detector {
         let padded = image.transformed(by: transform).composited(over: background)
         context.render(padded, to: input, bounds: CGRect(x: 0, y: 0, width: 640, height: 640),
                        colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-        let output = try await predict(input)
-        let boxes = try decode(output, transform: transform.inverted(), size: size)
-        return Detection(boxes: boxes, size: size, milliseconds: (CACurrentMediaTime() - start) * 1000)
+        let features = try MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: input)])
+        let prepared = CACurrentMediaTime()
+        let prediction = try model.prediction(from: features)
+        let predicted = CACurrentMediaTime()
+        guard let array = prediction.featureValue(for: "var_911")?.multiArrayValue,
+              array.shape.map({ $0.intValue }) == [1, 84, 8400],
+              array.dataType == .float32 else { throw DetectionError.output }
+        let boxes = array.withUnsafeBytes { bytes in
+            decode(bytes.bindMemory(to: Float.self), row: array.strides[1].intValue,
+                   col: array.strides[2].intValue, transform: transform.inverted(),
+                   size: size, thresholds: thresholds)
+        }
+        return Detection(boxes: boxes, size: size, preprocess: (prepared - start) * 1000,
+                         inference: (predicted - prepared) * 1000,
+                         postprocess: (CACurrentMediaTime() - predicted) * 1000)
     }
 
-    private func decode(_ data: [Float], transform: CGAffineTransform, size: CGSize) throws -> [Box] {
-        let n = 8400
-        guard data.count == 84 * n else { throw DetectionError.output }
+    private func decode(_ data: UnsafeBufferPointer<Float>, row: Int, col: Int,
+                        transform: CGAffineTransform, size: CGSize, thresholds: Thresholds) -> [Box] {
         var candidates = [Box]()
-        for i in 0..<n {
-            var score: Float = 0.30
+        for i in stride(from: 0, to: 8400 * col, by: col) {
+            var score = thresholds.conf
             var category = -1
             for c in 0..<80 {
-                let confidence = data[(4 + c) * n + i]
+                let confidence = data[(4 + c) * row + i]
                 if confidence > score {
                     score = confidence
                     category = c
                 }
             }
             guard category >= 0, score <= 1 else { continue }
-            let width = CGFloat(data[2 * n + i])
-            let height = CGFloat(data[3 * n + i])
-            let rect = CGRect(x: CGFloat(data[i]) - width / 2, y: CGFloat(data[n + i]) - height / 2,
+            let width = CGFloat(data[2 * row + i])
+            let height = CGFloat(data[3 * row + i])
+            let rect = CGRect(x: CGFloat(data[i]) - width / 2, y: CGFloat(data[row + i]) - height / 2,
                               width: width, height: height)
                 .applying(transform).intersection(CGRect(origin: .zero, size: size))
             if !rect.isEmpty { candidates.append(Box(rect: rect, category: category, score: score)) }
         }
         var boxes = [Box]()
         for candidate in candidates.sorted(by: { $0.score > $1.score }) {
-            if !boxes.contains(where: { $0.suppresses(candidate) }) { boxes.append(candidate) }
+            if !boxes.contains(where: { $0.suppresses(candidate, iou: thresholds.iou) }) { boxes.append(candidate) }
             if boxes.count == 50 { break }
         }
         return boxes

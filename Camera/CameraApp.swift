@@ -8,68 +8,18 @@ struct CameraApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack(alignment: .bottomTrailing) {
-                CameraPreview(session: camera.session, grayscaleLayer: camera.grayscaleLayer)
+            ZStack {
+                CameraPreview(camera: camera)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        camera.detect(using: camera.engine, enabled: !camera.detecting || camera.inferenceError != nil)
-                    }
-                if let result = camera.result {
-                    Boxes(frame: result)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
+                    .onTapGesture { camera.toggle() }
+                if let frame = camera.result {
+                    Boxes(frame: frame).ignoresSafeArea().allowsHitTesting(false)
                 }
-                if let message = camera.error {
-                    Text(message)
-                        .multilineTextAlignment(.center)
-                        .padding()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let error = camera.error {
+                    Text(error).padding().background(.black.opacity(0.7))
                 } else {
-                    VStack(spacing: 10) {
-                        HStack {
-                            ForEach(Engine.allCases, id: \.self) { engine in
-                                Button {
-                                    camera.detect(using: engine, enabled: true)
-                                } label: {
-                                    Text(engine.supported ? engine.rawValue : "Core AI · iOS 27+")
-                                        .font(.subheadline.bold())
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 44)
-                                        .background(camera.engine == engine ? Color.blue : Color.clear, in: Capsule())
-                                }
-                                .disabled(!engine.supported)
-                                .opacity(engine.supported ? 1 : 0.65)
-                            }
-                        }
-                        .background(.black.opacity(0.6), in: Capsule())
-                        Text(status)
-                            .font(.footnote.monospacedDigit())
-                            .padding(8)
-                            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-                            .allowsHitTesting(false)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 8)
-                    Button(action: camera.toggleGrayscale) {
-                        Image(systemName: "circle.lefthalf.filled")
-                            .font(.title2)
-                            .foregroundColor(camera.grayscale ? .yellow : .white)
-                            .frame(width: 60, height: 60)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    .accessibilityLabel(camera.grayscale ? "恢复彩色" : "灰度预览")
-                    .padding(24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(action: camera.flip) {
-                        Image(systemName: "camera.rotate.fill")
-                            .font(.system(size: 26))
-                            .frame(width: 60, height: 60)
-                            .background(.black.opacity(0.55), in: Circle())
-                    }
-                    .accessibilityLabel("切换前后摄像头")
-                    .padding(24)
+                    Controls(camera: camera)
                 }
             }
             .foregroundColor(.white)
@@ -78,41 +28,107 @@ struct CameraApp: App {
             .onChange(of: phase) { camera.setActive($0 == .active) }
         }
     }
+}
 
-    private var status: String {
-        if !camera.detecting { return "检测已暂停 · 轻点画面继续" }
-        if let error = camera.inferenceError { return error + " · 轻点重试" }
-        guard let frame = camera.result else { return "正在加载 YOLOv8n…" }
-        let rate = frame.fps > 0 ? String(format: "%.1f", frame.fps) : "—"
-        return "YOLOv8n   " + rate + " FPS   " + String(format: "%.1f ms", frame.milliseconds)
+private struct Controls: View {
+    @ObservedObject var camera: CameraController
+    @Environment(\.verticalSizeClass) private var verticalSize
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Group {
+                if let frame = camera.result {
+                    VStack(alignment: .leading, spacing: 3) {
+                        timing("预处理", frame.preprocess)
+                        timing("推理", frame.inference)
+                        timing("后处理", frame.postprocess)
+                    }
+                } else {
+                    Text(camera.detecting ? "正在加载…" : "已暂停")
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .padding(9)
+            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+            Spacer()
+            let layout = verticalSize == .compact ? AnyLayout(HStackLayout(spacing: 24))
+                                                  : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                threshold("Conf", $camera.thresholds.conf)
+                threshold("IoU", $camera.thresholds.iou)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 18))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func timing(_ title: String, _ ms: Double) -> some View {
+        HStack {
+            Text(title).frame(width: 42, alignment: .leading)
+            Text(String(format: "%.2f ms", ms))
+        }
+    }
+
+    private func threshold(_ title: String, _ value: Binding<Float>) -> some View {
+        HStack {
+            Text(title).frame(width: 38, alignment: .leading)
+            Slider(value: value, in: 0...1, step: 0.01)
+                .tint(.mint)
+                .accessibilityLabel(title)
+            Text(String(format: "%.2f", value.wrappedValue)).frame(width: 40)
+        }
+        .font(.subheadline.monospacedDigit())
+        .frame(minHeight: 44)
     }
 }
 
-final class PreviewView: UIView {
+private final class PreviewView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-    var grayscaleLayer: CALayer?
+    var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    weak var camera: CameraController?
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        grayscaleLayer?.frame = bounds
+        syncOrientation()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncOrientation()
+    }
+
+    func syncOrientation() {
+        guard let value = window?.windowScene?.interfaceOrientation else { return }
+        let direction: AVCaptureVideoOrientation
+        switch value {
+        case .portrait: direction = .portrait
+        case .landscapeLeft: direction = .landscapeLeft
+        case .landscapeRight: direction = .landscapeRight
+        default: return
+        }
+        if preview.connection?.videoOrientation != direction {
+            preview.connection?.videoOrientation = direction
+        }
+        DispatchQueue.main.async { [weak camera] in camera?.rotate(to: value) }
     }
 }
 
-struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
-    let grayscaleLayer: CALayer
+private struct CameraPreview: UIViewRepresentable {
+    let camera: CameraController
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
-        let preview = view.layer as! AVCaptureVideoPreviewLayer
-        preview.videoGravity = .resizeAspectFill
-        preview.session = session
-        grayscaleLayer.contentsGravity = .resizeAspectFill
-        view.clipsToBounds = true
-        view.grayscaleLayer = grayscaleLayer
-        view.layer.addSublayer(grayscaleLayer)
+        view.camera = camera
+        view.preview.videoGravity = .resizeAspectFill
+        view.preview.session = camera.session
         return view
     }
 
-    func updateUIView(_ view: PreviewView, context: Context) {}
+    func updateUIView(_ view: PreviewView, context: Context) {
+        view.syncOrientation()
+    }
 }

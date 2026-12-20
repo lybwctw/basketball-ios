@@ -19,6 +19,8 @@ struct Box {
     let rect: CGRect
     let category: Int
     let score: Float
+    var trackID: Int?
+    var trail: [CGPoint] = []
 
     func suppresses(_ other: Box, iou: Float) -> Bool {
         guard category == other.category else { return false }
@@ -35,6 +37,7 @@ struct Detection {
     let preprocess: Double
     let inference: Double
     let postprocess: Double
+    var tracking: Double?
 }
 
 final class Detector {

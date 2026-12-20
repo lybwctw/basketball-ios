@@ -8,6 +8,10 @@ final class CameraController: ObservableObject {
     @Published private(set) var result: Detection?
     @Published private(set) var error: String?
     @Published private(set) var detecting = true
+    @Published var tracking = true {
+        didSet { updateProcessor() }
+    }
+    @Published var trails = true
     @Published var thresholds = Thresholds() {
         didSet {
             processor.queue.async { [processor, thresholds] in processor.thresholds = thresholds }
@@ -98,7 +102,8 @@ final class CameraController: ObservableObject {
         case .portraitUpsideDown: rotation = .left
         default: rotation = .right
         }
-        processor.queue.async { [processor, weak self] in
+        processor.queue.async { [processor, weak self, tracking] in
+            processor.tracker = tracking ? ByteTracker() : nil
             processor.rotation = rotation
             processor.report = nil
             guard enabled else { return }
@@ -120,6 +125,7 @@ final class CameraController: ObservableObject {
 private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let queue = DispatchQueue(label: "camera.frames", qos: .userInitiated)
     let detector = Detector()
+    var tracker: ByteTracker?
     var rotation = CGImagePropertyOrientation.right
     var thresholds = Thresholds()
     var report: ((Result<Detection, Error>) -> Void)?
@@ -128,7 +134,16 @@ private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBuff
                        from connection: AVCaptureConnection) {
         guard let report, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         do {
-            report(.success(try detector.detect(buffer, orientation: rotation, thresholds: thresholds)))
+            var filter = thresholds
+            if tracker != nil { filter.conf = min(0.10, thresholds.conf) }
+            var frame = try detector.detect(buffer, orientation: rotation, thresholds: filter)
+            if let tracker {
+                let start = ProcessInfo.processInfo.systemUptime
+                frame.boxes = tracker.update(frame.boxes, threshold: thresholds.conf,
+                                             time: CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds)
+                frame.tracking = (ProcessInfo.processInfo.systemUptime - start) * 1000
+            }
+            report(.success(frame))
         } catch {
             self.report = nil
             report(.failure(error))

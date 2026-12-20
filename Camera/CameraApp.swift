@@ -14,7 +14,7 @@ struct CameraApp: App {
                     .contentShape(Rectangle())
                     .onTapGesture { camera.toggle() }
                 if let frame = camera.result {
-                    Boxes(frame: frame).ignoresSafeArea().allowsHitTesting(false)
+                    Boxes(frame: frame, trails: camera.trails).ignoresSafeArea().allowsHitTesting(false)
                 }
                 if let error = camera.error {
                     Text(error).padding().background(.black.opacity(0.7))
@@ -42,6 +42,7 @@ private struct Controls: View {
                         timing("预处理", frame.preprocess)
                         timing("推理", frame.inference)
                         timing("后处理", frame.postprocess)
+                        if let ms = frame.tracking { timing("追踪", ms) }
                     }
                 } else {
                     Text(camera.detecting ? "正在加载…" : "已暂停")
@@ -64,6 +65,23 @@ private struct Controls: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 6) {
+                Button(camera.tracking ? "追踪" : "检测") { camera.tracking.toggle() }
+                    .frame(width: 64, height: 44)
+                    .background(camera.tracking ? Color.mint : .black.opacity(0.7), in: Capsule())
+                    .foregroundColor(camera.tracking ? .black : .white)
+                if camera.tracking {
+                    Button("轨迹") { camera.trails.toggle() }
+                        .frame(width: 64, height: 44)
+                        .background(camera.trails ? Color.mint : .black.opacity(0.7), in: Capsule())
+                        .foregroundColor(camera.trails ? .black : .white)
+                }
+            }
+            .font(.subheadline.bold())
+            .padding(.trailing, 16)
+            .padding(.top, 8)
+        }
     }
 
     private func timing(_ title: String, _ ms: Double) -> some View {

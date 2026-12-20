@@ -71,11 +71,7 @@ private final class Track {
         lastSeen = time
         history.append(CGPoint(x: x.position, y: y.position))
         if history.count > 30 { history.removeFirst() }
-        var result = box
-        result.rect = rect
-        result.trackID = id
-        result.trail = history
-        return result
+        return Box(rect: rect, category: category, score: box.score, trackID: id, trail: history)
     }
 }
 

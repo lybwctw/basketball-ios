@@ -1,0 +1,33 @@
+name: Hello Mac
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+
+    steps:
+      - name: Download source code
+        uses: actions/checkout@v6
+
+      - name: Show macOS version
+        run: sw_vers
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Show CPU architecture
+        run: uname -m
+
+      - name: Show project files
+        run: ls -la
+
+      - name: Show Swift source files
+        run: ls -la Camera

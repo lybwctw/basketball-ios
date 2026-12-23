@@ -9,10 +9,14 @@ struct CameraApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
+                #if targetEnvironment(simulator)
+                CourtPreview(camera: camera).ignoresSafeArea()
+                #else
                 CameraPreview(camera: camera)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { camera.toggle() }
+                #endif
                 if let frame = camera.result {
                     Boxes(frame: frame, trails: camera.trails).ignoresSafeArea().allowsHitTesting(false)
                 }
@@ -24,8 +28,10 @@ struct CameraApp: App {
             }
             .foregroundColor(.white)
             .background(Color.black.ignoresSafeArea())
+            #if !targetEnvironment(simulator)
             .onAppear { camera.setActive(phase == .active) }
             .onChange(of: phase) { camera.setActive($0 == .active) }
+            #endif
         }
     }
 }

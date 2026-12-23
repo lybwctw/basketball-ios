@@ -6,6 +6,9 @@ import UIKit
 final class CameraController: ObservableObject {
     let session = AVCaptureSession()
     @Published private(set) var result: Detection?
+    #if targetEnvironment(simulator)
+    func showSample(_ frame: Detection) { result = frame }
+    #endif
     @Published private(set) var error: String?
     @Published private(set) var detecting = true
     @Published var tracking = true {

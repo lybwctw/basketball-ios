@@ -3,7 +3,7 @@ import SwiftUI
 
 struct CourtPreview: View {
     @ObservedObject var camera: CameraController
-    private let landscape = CommandLine.arguments.contains("-landscape")
+
 
     var body: some View {
         GeometryReader { geo in
@@ -42,9 +42,31 @@ struct CourtPreview: View {
             }
         }
         .task {
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            scene?.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+            guard CommandLine.arguments.contains("-capture") else { return }
+            for mode in ["portrait", "landscape"] {
+                let wide = mode == "landscape"
+                for attempt in 0..<60 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                        .first(where: { $0.activationState == .foregroundActive }),
+                        let window = scene.windows.first(where: { $0.isKeyWindow }) else { continue }
+                    if (window.bounds.width > window.bounds.height) != wide {
+                        if attempt % 6 == 0 {
+                            scene.requestGeometryUpdate(.iOS(interfaceOrientations: wide ? .landscapeRight : .portrait))
+                        }
+                        continue
+                    }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    let bounds = window.bounds
+                    guard (bounds.width > bounds.height) == wide else { continue }
+                    let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                        window.drawHierarchy(in: bounds, afterScreenUpdates: true)
+                    }
+                    let url = URL.documentsDirectory.appendingPathComponent(mode + ".png")
+                    try? image.pngData()?.write(to: url, options: .atomic)
+                    break
+                }
+            }
         }
     }
 }
